@@ -2,84 +2,51 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<title>Listen along</title>
-<link rel="icon" href="icon.png?v=2">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600&family=Cormorant+Garamond:wght@500;600&display=swap">
-<style>
-*{box-sizing:border-box;margin:0}
-body{min-height:100vh;display:grid;place-items:center;padding:24px;background:#070707;color:#eee;font:500 20px/1.4 "Cormorant Garamond",Georgia,serif;overflow-x:hidden}
-#glow{position:fixed;inset:-80px;z-index:-1;background:center/cover;opacity:.22;filter:blur(70px) saturate(1.3)}
-main{width:min(760px,100%);text-align:center}
-small{display:block;font:500 12px/1 Cinzel,serif;letter-spacing:.28em;text-transform:uppercase;color:#a9a9a9}
-h1{font:600 clamp(26px,5vw,42px)/1.15 Cinzel,serif;margin:14px 0 4px;overflow-wrap:anywhere}
-#artist{color:#b9b9b9}
-#stage{position:relative;aspect-ratio:16/9;margin:24px 0 18px;border-radius:16px;overflow:hidden;background:#000 center/cover;box-shadow:0 0 0 1px #ffffff1f,0 24px 70px #000b}
-#stage iframe{width:100%;height:100%;border:0;display:block}
-#cover{position:absolute;inset:0;display:grid;place-items:center;background:#0009}
-#cover[hidden]{display:none}
-button{font:600 15px/1 Cinzel,serif;letter-spacing:.06em;color:#111;background:#f2f2f2;border:0;border-radius:99px;padding:17px 34px;cursor:pointer;transition:background .2s,transform .2s}
-button:hover{background:#fff;transform:scale(1.04)}
-button:focus-visible,a:focus-visible{outline:2px solid #fff;outline-offset:3px}
-#note{color:#a9a9a9;min-height:1.4em}
-a{color:#eee}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
-</style>
+<meta name="theme-color" content="#09090a">
+<title>Listen along on Requiem</title>
+<meta property="og:title" content="Listen along on Requiem">
+<meta property="og:description" content="Hear the same song at the same moment.">
+<meta property="og:image" content="https://requiem.vyrzou.com/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png?v=3">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600&display=swap">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
-<body>
-<div id="glow"></div>
+<body class="wait">
+<div id="glow" aria-hidden="true"></div>
+<header>
+  <div class="brand"><img src="icon.png?v=3" alt="" width="30" height="30"><b>Requiem</b></div>
+  <div class="live" id="live"><i></i><span>Live</span></div>
+</header>
 <main>
-  <small>Listening along on Requiem</small>
-  <h1 id="title">Listen along</h1>
-  <div id="artist"></div>
-  <div id="stage"><div id="player"></div><div id="cover"><button id="go" type="button">Start listening</button></div></div>
-  <p id="note"></p>
+  <section class="left">
+    <div id="mode"><button type="button" class="sel" data-m="song">Song</button><button type="button" data-m="video">Video</button></div>
+    <div id="art">
+      <img id="disc" src="disc.webp" alt="">
+      <div id="tile"><div id="yt"></div><div id="covers"></div></div>
+    </div>
+    <div class="info">
+      <div class="names"><h1 id="title">&nbsp;</h1><div id="artist">&nbsp;</div></div>
+      <div id="seek"><div class="track"><i id="fill"></i></div><span id="at">0:00</span><span id="len">0:00</span></div>
+      <button type="button" id="join" disabled>Loading</button>
+      <div class="ctl">
+        <button type="button" id="play" aria-label="Pause"></button>
+        <label class="vol"><button type="button" id="mute" aria-label="Mute"></button><input id="vol" type="range" min="0" max="100" aria-label="Volume"></label>
+        <a id="out" class="ib" target="_blank" rel="noopener" title="Open on YouTube" aria-label="Open on YouTube"></a>
+      </div>
+      <p id="note" role="status"></p>
+    </div>
+  </section>
+  <section class="right">
+    <div class="tabs" role="tablist"><button type="button" role="tab" class="sel" data-t="lyrics">Lyrics</button><button type="button" role="tab" data-t="next">Up next</button></div>
+    <div id="panel"></div>
+  </section>
 </main>
-<script>
-// The link holds the song, when it started, and a few songs after it, so this page can work out where your friend is.
-const q = new URLSearchParams(location.hash.slice(1)), $ = id => document.getElementById(id);
-const start = +q.get('s') || 0;
-const list = [q.get('v') + '.' + (q.get('d') || 0), ...(q.get('q') || '').split(',')].map(x => /^([\w-]{11})\.(\d{1,5})$/.exec(x)).filter(Boolean).map(m => ({ id: m[1], dur: +m[2] }));
-// The song playing right now and how far in, or null once they've all ended.
-function where() {
-  let t = Date.now() / 1000 - start; if (t < 0) t = 0;
-  for (let i = 0; i < list.length; i++) { const s = list[i]; if (!s.dur || t < s.dur) return { i, s, at: t }; t -= s.dur; }
-  return null;
-}
-let yt, on = false, now = -1;
-const pic = id => `url(https://i.ytimg.com/vi/${id}/hqdefault.jpg)`;
-async function show(w) {
-  $('glow').style.backgroundImage = $('stage').style.backgroundImage = pic(w.s.id);
-  if (w.i === 0) { $('title').textContent = (q.get('t') || 'Listen along').slice(0, 100); $('artist').textContent = (q.get('a') || '').slice(0, 100); }
-  else { const n = w.i; $('title').textContent = 'Next song'; $('artist').textContent = ''; try { const r = await (await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + w.s.id))).json(); if (now === n) { $('title').textContent = r.title; $('artist').textContent = r.author_name.replace(/ - Topic$/, ''); } } catch {} }
-  document.title = $('title').textContent + ' - Listen along';
-}
-function over(text) { on = false; $('cover').hidden = false; $('go').hidden = true; try { yt && yt.stopVideo(); } catch {} $('note').textContent = text; }
-function sync(first) {
-  const w = where(); if (!w) return over('That was the last song. Press Listen along on Discord again to join back in.');
-  if (w.i !== now) { now = w.i; show(w); if (on) yt.loadVideoById({ videoId: w.s.id, startSeconds: w.at }); return; }
-  if (on && !first && yt.getPlayerState && yt.getPlayerState() === 1 && Math.abs(yt.getCurrentTime() - (Date.now() / 1000 - start - list.slice(0, w.i).reduce((a, x) => a + x.dur, 0))) > 3) yt.seekTo(where().at, true);
-}
-if (!list.length || !start) over('This link is missing its song. Press Listen along on Discord again.');
-else {
-  const w = where();
-  if (!w) over('That song has ended. Press Listen along on Discord again to join back in.');
-  else {
-    now = w.i; show(w);
-    $('note').textContent = 'You hear it at the same spot as your friend.';
-    $('go').disabled = true; $('go').textContent = 'Loading';
-    window.onYouTubeIframeAPIReady = () => { yt = new YT.Player('player', { width: '100%', height: '100%', playerVars: { playsinline: 1, rel: 0, origin: location.origin }, events: {
-      onReady() { $('go').disabled = false; $('go').textContent = 'Start listening'; },
-      onError() { $('note').textContent = "YouTube won't play this one here."; } } }); };
-    const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s);
-    $('go').onclick = () => { const w = where(); if (!w) return sync(); on = true; $('cover').hidden = true; now = w.i; yt.loadVideoById({ videoId: w.s.id, startSeconds: w.at }); };
-    setInterval(() => { if (on) sync(); }, 2000);
-  }
-}
-addEventListener('hashchange', () => location.reload());
-</script>
+<div id="empty" hidden><img src="disc.webp" alt=""><h1>Requiem</h1><p id="emptyText"></p></div>
+<script src="app.js?v=3"></script>
 </body>
 </html>
