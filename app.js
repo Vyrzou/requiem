@@ -9,14 +9,16 @@ const wait = (ms, p) => Promise.race([p, new Promise(r => setTimeout(r, ms, null
 const json = url => wait(9000, fetch(url).then(r => r.ok ? r.json() : null).catch(() => null));
 
 // ---------- the songs ----------
-const start = +q.get('s') || 0;
-const list = [q.get('v') + '.' + (q.get('d') || 0), ...(q.get('q') || '').split(',')].map(x => /^([\w-]{11})\.(\d{1,5})$/.exec(x)).filter(Boolean).map(m => ({ id: m[1], dur: +m[2], title: '', artist: '', art: '' }));
+let start = +q.get('s') || 0;
+let held = null; // how far in your friend stopped, while they're on pause
+let list = [q.get('v') + '.' + (q.get('d') || 0), ...(q.get('q') || '').split(',')].map(x => /^([\w-]{11})\.(\d{1,5})$/.exec(x)).filter(Boolean).map(m => ({ id: m[1], dur: +m[2], title: '', artist: '', art: '' }));
 if (list[0]) {
   list[0].title = (q.get('t') || '').slice(0, 100); list[0].artist = (q.get('a') || '').slice(0, 100);
   const c = q.get('c') || ''; if (/^[\w./-]{10,160}$/.test(c) && !c.includes('..')) list[0].art = `https://is1-ssl.mzstatic.com/image/thumb/${c}/600x600bb.jpg`;
 }
 // The song playing right now and how far in it is, or null once they've all ended.
 function where() {
+  if (held !== null && list[0]) return { i: 0, s: list[0], at: held };
   let t = Math.max(0, Date.now() / 1000 - start);
   for (let i = 0; i < list.length; i++) { const s = list[i]; if (!s.dur || t < s.dur) return { i, s, at: t }; t -= s.dur; }
   return null;
@@ -73,11 +75,15 @@ async function show(w) {
   $('out').href = 'https://www.youtube.com/watch?v=' + s.id;
   panel();
   // If the cover takes a while to find, use the video's picture for now.
-  if (!s.art) setTimeout(() => { if (now === i && !s.art) { fade($('covers'), thumb(s)); fade($('glow'), thumb(s)); } }, 1500);
-  await know(s); if (now !== i) return;
+  if (!s.art) setTimeout(() => { if (list[now] === s && !s.art) { fade($('covers'), thumb(s)); fade($('glow'), thumb(s)); } }, 1500);
+  await know(s); if (list[now] !== s) return;
   $('title').textContent = s.title; $('artist').textContent = s.artist; document.title = s.title + ' - ' + s.artist;
   fade($('covers'), s.art); fade($('glow'), s.art.replace('600x600bb', '200x200bb'));
   if (tab === 'next') { panelFor = ''; panel(); }
+  upNext();
+}
+function upNext() {
+  const i = now;
   for (const x of list.slice(i + 1)) know(x).then(() => { if (tab === 'next') { panelFor = ''; panel(); } });
   if (list[i + 1]) words(list[i + 1]);
 }
@@ -120,25 +126,32 @@ let volume = 70, quiet = false; try { const v = parseInt(localStorage.getItem('r
 function load(w) { nudged = Date.now(); yt.loadVideoById({ videoId: w.s.id, startSeconds: w.at }); sound(); }
 function sound() { if (ready) { if (quiet) yt.mute(); else yt.unMute(); yt.setVolume(volume); } $('vol').value = quiet ? 0 : volume; $('vol').style.setProperty('--p', (quiet ? 0 : volume) + '%'); $('mute').replaceChildren(icon(quiet || !volume ? 'mute' : 'vol')); $('mute').ariaLabel = quiet ? 'Unmute' : 'Mute'; }
 function look() {
-  const go = joined && !paused && !over; document.body.classList.toggle('on', go); document.body.classList.toggle('wait', !joined);
+  const go = joined && !paused && !over && held === null; document.body.classList.toggle('on', go); document.body.classList.toggle('wait', !joined);
   $('play').replaceChildren(icon(go ? 'pause' : 'play')); $('play').ariaLabel = go ? 'Pause' : 'Back to live';
-  $('live').classList.toggle('off', joined && !go); $('live').lastElementChild.textContent = over ? 'Ended' : !joined ? 'Live' : go ? 'In sync' : 'Paused';
+  $('live').classList.toggle('off', over || held !== null || (joined && !go)); $('live').lastElementChild.textContent = over ? (KEY ? 'Waiting' : 'Ended') : held !== null ? 'Your friend paused' : !joined ? 'Live' : go ? 'In sync' : 'Paused';
 }
-function finish(text) { over = true; $('note').textContent = text; $('join').disabled = true; $('join').textContent = 'Ended'; $('play').hidden = true; try { yt?.stopVideo(); } catch {} look(); }
+function finish(text) { over = true; $('note').textContent = text; $('join').disabled = true; $('join').textContent = KEY ? 'Waiting for the next song' : 'Ended'; $('play').hidden = true; try { yt?.stopVideo(); } catch {} look(); }
 function toggle() {
-  if (over) return; if (!joined || paused) { const w = where(); if (!w) return tick(); joined = true; paused = false; $('note').textContent = ''; if (w.i !== now) show(w); load(w); }
+  if (over) return;
+  if (joined && !paused && held !== null) { $('note').textContent = 'Your friend paused. It carries on when they do.'; return; }
+  if (!joined || paused || held !== null) { const w = where(); if (!w) return tick(); joined = true; paused = false; $('note').textContent = ''; if (w.i !== now) show(w); load(w); }
   else { paused = true; yt.pauseVideo(); }
   look();
 }
 function tick() {
   if (over) return; const w = where();
-  if (!w) return finish('That was the last song. Press Listen along on Discord again to join back in.');
-  if (w.i !== now) { show(w); if (joined && !paused) load(w); }
+  if (!w) { // give the next song a moment to come through
+    if (KEY) { endAt ||= Date.now(); if (Date.now() - endAt < 4000) return; now = -1; return finish('Your friend\u2019s next song will start here.'); }
+    return finish('That was the last song. Press Listen along on Discord again to join back in.');
+  }
+  endAt = 0;
+  if (w.i !== now) { show(w); look(); if (joined && !paused && held === null) load(w); else if (joined && yt.getPlayerState?.() === 1) yt.pauseVideo(); }
   $('at').textContent = time(w.at); $('fill').style.transform = `scaleX(${w.s.dur ? Math.min(1, w.at / w.s.dur) : 0})`;
   if (!joined && ready) $('join').textContent = 'Join in at ' + time(w.at);
   follow(w.at);
   // Stays with your friend: jumps back if it drifts, but not over and over on a slow connection.
-  if (joined && !paused && yt.getPlayerState?.() === 1 && Date.now() - nudged > 8000 && Math.abs(yt.getCurrentTime() - w.at) > 2.5) { nudged = Date.now(); yt.seekTo(w.at + .3, true); }
+  if (joined && held !== null && yt.getPlayerState?.() === 1) yt.pauseVideo();
+  if (joined && !paused && held === null && yt.getPlayerState?.() === 1 && Date.now() - nudged > 8000 && Math.abs(yt.getCurrentTime() - w.at) > 2.5) { nudged = Date.now(); yt.seekTo(w.at + .3, true); }
 }
 $('join').onclick = $('play').onclick = toggle;
 $('vol').oninput = e => { volume = +e.target.value; quiet = false; sound(); try { localStorage.setItem('requiem-volume', volume); } catch {} };
@@ -147,14 +160,48 @@ $('out').append(icon('out'));
 addEventListener('keydown', e => { if (e.key === ' ' && ready && !/BUTTON|INPUT|A/.test(e.target.tagName)) { e.preventDefault(); toggle(); } });
 addEventListener('hashchange', () => location.reload());
 
+// ---------- hearing from your friend ----------
+// Requiem passes on every skip, pause and jump as a locked note. The key is in the link, so only people with the link can read it.
+const KEY = /^[\w-]{22}$/.test(q.get('k') || '') ? q.get('k') : '';
+let heard = 0, endAt = 0;
+async function hear() {
+  if (!KEY || !window.crypto?.subtle) return;
+  const sha = s => crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)), room = [...new Uint8Array(await sha('room' + KEY))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  const lock = await crypto.subtle.importKey('raw', await sha('lock' + KEY), 'AES-GCM', false, ['decrypt']);
+  const open = () => {
+    const es = new EventSource('https://ntfy.sh/rq' + room + '/sse?since=latest');
+    es.onmessage = async e => {
+      try { const b = Uint8Array.from(atob(JSON.parse(e.data).message), c => c.charCodeAt(0)); apply(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, lock, b.slice(12))))); } catch {}
+    };
+    es.onerror = () => { if (es.readyState === 2) setTimeout(open, 20000); };
+  };
+  open();
+}
+function apply(m) {
+  if (!(m.n > heard) || !Array.isArray(m.l)) return;
+  const fresh = m.l.slice(0, 8).filter(x => /^[\w-]{11}$/.test(x.v) && x.d > 0); if (!fresh.length) return;
+  heard = m.n; const before = list[now], was = held !== null;
+  const made = fresh.map(x => { const s = list.find(y => y.id === x.v) || { id: x.v, title: '', artist: '', art: '' }; s.dur = x.d;
+    if (x.t && !s.named) { s.named = true; s.title = String(x.t); s.artist = String(x.a || ''); if (/^[\w./-]{10,160}$/.test(x.c || '') && !x.c.includes('..')) s.art = `https://is1-ssl.mzstatic.com/image/thumb/${x.c}/600x600bb.jpg`; s.known = s.words = null; }
+    return s; });
+  list = made; start = m.s / 1000; held = typeof m.p === 'number' ? m.p : null; nudged = 0; endAt = 0;
+  const w = where(), revived = over; over = false; $('play').hidden = false; $('join').disabled = !ready; $('note').textContent = '';
+  if (w && w.s === before && !revived) {
+    now = w.i; if (tab === 'next') { panelFor = ''; panel(); } upNext();
+    if (was && held === null && joined && !paused) load(w);
+  } else now = -1;
+  if (held !== null && joined) try { yt.pauseVideo(); } catch {}
+  tick(); look();
+}
+
 if (!list.length || !start) { $('empty').hidden = false; $('emptyText').textContent = q.size ? 'This link is missing its song. Press Listen along on Discord again.' : 'Press Listen along on a friend\u2019s Discord status to hear what they\u2019re playing, at the same moment.'; }
-else if (!where()) { $('empty').hidden = false; $('emptyText').textContent = 'That song has ended. Press Listen along on Discord again to join back in.'; }
+else if (!where() && !KEY) { $('empty').hidden = false; $('emptyText').textContent = 'That song has ended. Press Listen along on Discord again to join back in.'; }
 else {
-  sound(); look(); show(where()); tick(); setInterval(tick, 250);
+  sound(); look(); hear(); const w = where(); if (w) show(w); tick(); setInterval(tick, 250);
   window.onYouTubeIframeAPIReady = () => { yt = new YT.Player('yt', { width: '100%', height: '100%', playerVars: { playsinline: 1, controls: 0, rel: 0, disablekb: 1, iv_load_policy: 3, origin: location.origin }, events: {
     onReady() { ready = true; $('join').disabled = over; sound(); tick(); },
     onStateChange(e) { if (!joined || over) return; if (e.data === 1) try { yt.unloadModule('captions'); } catch {}
-      if (e.data === 1 && paused) { paused = false; look(); } if (e.data === 2 && !paused) { const w = where(); if (w && (!w.s.dur || w.s.dur - w.at > 4)) { paused = true; look(); } } },
+      if (e.data === 1 && paused) { paused = false; look(); } if (e.data === 2 && !paused && held === null) { const w = where(); if (w && (!w.s.dur || w.s.dur - w.at > 4)) { paused = true; look(); } } },
     onError() { if (joined) $('note').textContent = 'YouTube won\u2019t play this one here. Open it on YouTube instead.'; } } }); };
   const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s);
 }
